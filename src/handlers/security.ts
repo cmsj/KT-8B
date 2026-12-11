@@ -4,9 +4,9 @@ import type {
   RepositoryAdvisoryEvent,
   SecretScanningAlertEvent,
 } from "../github/payloads.ts";
-import { Colors, embed, roleMention } from "../render.ts";
+import { Colors, embed, repoFooter, repoTitle, roleMention } from "../render.ts";
 import type { PostKind } from "../store.ts";
-import type { Context } from "./context.ts";
+import type { EventContext } from "./context.ts";
 
 const SEVERITY_RANK: Record<string, number> = { low: 1, warning: 1, note: 1, medium: 2, moderate: 2, high: 3, error: 3, critical: 4 };
 
@@ -20,30 +20,32 @@ interface Alert {
   footer: string;
 }
 
-async function postAlert(ctx: Context, alert: Alert): Promise<void> {
-  if (ctx.store.getPost(alert.kind, alert.key)) return ctx.log.debug(`${alert.kind} ${alert.key} is already posted`);
+async function postAlert(ctx: EventContext, alert: Alert): Promise<void> {
+  const { repo } = ctx;
+  if (ctx.store.getPost(repo.id, alert.kind, alert.key)) return ctx.log.debug(`${repo.fullName} ${alert.kind} ${alert.key} is already posted`);
 
   const minimum = SEVERITY_RANK[ctx.config.security.minimumSeverity] ?? 0;
   if (alert.severity && (SEVERITY_RANK[alert.severity.toLowerCase()] ?? 0) < minimum) {
-    return ctx.log.debug(`not posting ${alert.kind} ${alert.key}: ${alert.severity} is below security.minimumSeverity`);
+    return ctx.log.debug(`not posting ${repo.fullName} ${alert.kind} ${alert.key}: ${alert.severity} is below security.minimumSeverity`);
   }
 
   const roleId = ctx.config.security.pingRoleId;
   await ctx.updates.post({
+    repo,
     kind: alert.kind,
     key: alert.key,
-    title: alert.title,
+    title: repoTitle(repo, alert.title),
     message: {
       content: roleId ? roleMention(roleId) : undefined,
       pingRoleIds: roleId ? [roleId] : [],
       embeds: [
         embed({
-          title: alert.title,
+          title: repoTitle(repo, alert.title),
           url: alert.url,
           description: alert.description,
           color: Colors.security,
           fields: alert.severity ? [{ name: "Severity", value: alert.severity, inline: true }] : undefined,
-          footer: { text: alert.footer },
+          footer: repoFooter(repo, alert.footer),
         }),
       ],
     },
@@ -52,14 +54,14 @@ async function postAlert(ctx: Context, alert: Alert): Promise<void> {
 
 /** Reflects an alert being resolved, dismissed or reopened on its original post. */
 async function updateAlert(
-  ctx: Context,
+  ctx: EventContext,
   kind: PostKind,
   key: string | number,
   outcome: "resolved" | "dismissed" | "reopened",
   sender: string | undefined,
 ): Promise<void> {
-  const post = ctx.store.getPost(kind, key);
-  if (!post) return ctx.log.debug(`no post for ${kind} ${key}, so nothing to update`);
+  const post = ctx.store.getPost(ctx.repo.id, kind, key);
+  if (!post) return ctx.log.debug(`no post for ${ctx.repo.fullName} ${kind} ${key}, so nothing to update`);
   const { emoji } = ctx.config;
   const by = sender ? ` by ${sender}` : "";
   const reaction = outcome === "resolved" ? emoji.alertResolved : outcome === "dismissed" ? emoji.alertDismissed : null;
@@ -67,7 +69,7 @@ async function updateAlert(
   await ctx.updates.note(post, outcome === "resolved" ? "Fixed" : outcome === "dismissed" ? `Dismissed${by}` : `Reopened${by}`);
 }
 
-export async function handleDependabotAlert(ctx: Context, event: DependabotAlertEvent): Promise<void> {
+export async function handleDependabotAlert(ctx: EventContext, event: DependabotAlertEvent): Promise<void> {
   if (!ctx.config.security.dependabotAlerts) return;
   const { alert } = event;
   const sender = event.sender?.login;
@@ -105,7 +107,7 @@ export async function handleDependabotAlert(ctx: Context, event: DependabotAlert
   }
 }
 
-export async function handleRepositoryAdvisory(ctx: Context, event: RepositoryAdvisoryEvent): Promise<void> {
+export async function handleRepositoryAdvisory(ctx: EventContext, event: RepositoryAdvisoryEvent): Promise<void> {
   // Only "published": a privately reported advisory must not be broadcast before it's public.
   if (!ctx.config.security.repositoryAdvisories || event.action !== "published") return;
   const advisory = event.repository_advisory;
@@ -120,7 +122,7 @@ export async function handleRepositoryAdvisory(ctx: Context, event: RepositoryAd
   });
 }
 
-export async function handleCodeScanningAlert(ctx: Context, event: CodeScanningAlertEvent): Promise<void> {
+export async function handleCodeScanningAlert(ctx: EventContext, event: CodeScanningAlertEvent): Promise<void> {
   if (!ctx.config.security.codeScanningAlerts) return;
   const { alert } = event;
   const sender = event.sender?.login;
@@ -147,7 +149,7 @@ export async function handleCodeScanningAlert(ctx: Context, event: CodeScanningA
   }
 }
 
-export async function handleSecretScanningAlert(ctx: Context, event: SecretScanningAlertEvent): Promise<void> {
+export async function handleSecretScanningAlert(ctx: EventContext, event: SecretScanningAlertEvent): Promise<void> {
   if (!ctx.config.security.secretScanningAlerts) return;
   const { alert } = event;
   if (alert.number === undefined) return;

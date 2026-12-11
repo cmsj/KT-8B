@@ -74,15 +74,26 @@ export function makeConfig(overrides: Record<string, unknown> = {}): Config {
   );
 }
 
-export function makeContext(config: Config = makeConfig()): Context & { discord: FakeDiscord } {
-  const store = new Store(":memory:");
+export function makeContext(config: Config = makeConfig(), store: Store = new Store(":memory:")): Context & { discord: FakeDiscord } {
   const discord = new FakeDiscord();
   return { config, store, discord, updates: new Updates(config, store, discord, silentLogger), log: silentLogger };
 }
 
 // --- payload builders ---
 
-export const repository = { full_name: REPO, html_url: `https://github.com/${REPO}`, default_branch: "main" };
+export const REPO_ID = 4001;
+export const repository = {
+  id: REPO_ID,
+  full_name: REPO,
+  html_url: `https://github.com/${REPO}`,
+  default_branch: "main",
+  owner: { avatar_url: "https://example.com/octo.png" },
+};
+
+/** Another repository's payload metadata, for multi-repository tests. */
+export function otherRepository(fullName: string, id: number) {
+  return { ...repository, id, full_name: fullName, html_url: `https://github.com/${fullName}` };
+}
 const user = (login: string) => ({ login, html_url: `https://github.com/${login}`, avatar_url: "https://example.com/a.png" });
 
 export function issueEvent(action: string, number: number, extra: { labels?: string[]; label?: string; state_reason?: string; author?: string } = {}) {

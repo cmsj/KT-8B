@@ -1,5 +1,5 @@
 import { Client, Events, GatewayIntentBits, type Message, MessageType } from "discord.js";
-import { IssueLookup, extractReferences, linkReferences } from "./chat/linker.ts";
+import { IssueLookup, defaultRepoForChannel, extractReferences, linkReferences, resolveReferences } from "./chat/linker.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { RestGateway } from "./discord/gateway.ts";
 import { Updates } from "./discord/updates.ts";
@@ -17,14 +17,18 @@ try {
   log.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
-const store = new Store(config.databasePath);
+// An existing database from before KT handled several repositories belongs to the first one listed.
+const store = new Store(config.databasePath, config.github.repos[0]!.name);
+const legacyRepo = store.pendingLegacyRepo();
+if (legacyRepo) log.info(`posts recorded before the upgrade will be matched to ${legacyRepo} when its next event arrives`);
 
 const intents = new Set([GatewayIntentBits.Guilds]);
 if (config.threads.enabled) {
   // Seeing the "KT started a thread" messages, so they can be deleted. Not privileged.
   intents.add(GatewayIntentBits.GuildMessages);
 }
-if (config.discord.chatChannelIds.length > 0) {
+const chatChannelIds = new Set([...config.discord.chatChannelIds, ...config.github.repos.flatMap((repo) => repo.chatChannelIds)]);
+if (chatChannelIds.size > 0) {
   // Reading "#123" in chat needs the privileged Message Content intent (enable it in the Developer Portal).
   intents.add(GatewayIntentBits.GuildMessages).add(GatewayIntentBits.MessageContent);
 }
@@ -49,9 +53,9 @@ function enqueue({ id, event, payload }: WebhookDelivery): void {
   });
 }
 
-function listenForChat(config: Config): void {
-  const lookup = new IssueLookup(config.github.repo, config.secrets.githubToken, log);
-  const channels = new Set(config.discord.chatChannelIds);
+function listenForChat(config: Config, channels: Set<string>): void {
+  const lookup = new IssueLookup(config.secrets.githubToken, log);
+  const { repos } = config.github;
 
   client.on(Events.MessageCreate, async (message: Message) => {
     if (message.author.bot) return;
@@ -59,11 +63,12 @@ function listenForChat(config: Config): void {
     const inChatChannel = channels.has(channel.id) || (channel.isThread() && channel.parentId !== null && channels.has(channel.parentId));
     if (!inChatChannel) return;
 
-    const numbers = extractReferences(message.content, config.linker.maxLinksPerMessage);
-    if (numbers.length === 0) return;
+    const defaultRepo = defaultRepoForChannel(repos, [channel.id, channel.isThread() ? channel.parentId : null]);
+    const references = resolveReferences(extractReferences(message.content), repos, defaultRepo, config.linker.maxLinksPerMessage);
+    if (references.length === 0) return;
 
     try {
-      const lines = await linkReferences(config.github.repo, numbers, lookup);
+      const lines = await linkReferences(references, lookup);
       if (lines.length === 0) return;
       // Silent: no notification for anyone, and no link previews.
       await message.reply({
@@ -94,12 +99,14 @@ function deleteThreadAnnouncements(): void {
   });
 }
 
-if (config.discord.chatChannelIds.length > 0) listenForChat(config);
+if (chatChannelIds.size > 0) listenForChat(config, chatChannelIds);
 if (config.threads.enabled) deleteThreadAnnouncements();
 
 client.once(Events.ClientReady, (ready) => {
   log.info(`logged in to Discord as ${ready.user.tag}`);
-  log.info(`reporting on ${config.github.repo} in channel ${config.discord.updatesChannelId}`);
+  for (const repo of config.github.repos) {
+    log.info(`reporting on ${repo.name} as "${repo.display}" in channel ${repo.updatesChannelId ?? config.discord.updatesChannelId}`);
+  }
   log.debug("debug logging is on");
   const server = createWebhookServer({ path: config.server.path, secret: config.secrets.webhookSecret, log, onDelivery: enqueue });
   server.listen(config.server.port, () => log.info(`listening for GitHub webhooks on :${config.server.port}${config.server.path}`));

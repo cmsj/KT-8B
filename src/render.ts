@@ -1,5 +1,6 @@
-import type { APIEmbed, APIEmbedAuthor } from "discord.js";
+import type { APIEmbed, APIEmbedAuthor, APIEmbedFooter } from "discord.js";
 import type { User } from "./github/payloads.ts";
+import type { Repo } from "./repos.ts";
 
 export const Colors = {
   issue: 0x1a7f37,
@@ -33,6 +34,21 @@ export function summarize(body: string | null | undefined, max: number): string 
 export function author(user: User | null | undefined): APIEmbedAuthor | undefined {
   if (!user) return undefined;
   return { name: user.login, url: user.html_url, icon_url: user.avatar_url };
+}
+
+/** An issue or PR reference in GitHub's cross-repository style, e.g. "widgets#12". */
+export function ref(repo: Repo, number: number): string {
+  return `${repo.display}#${number}`;
+}
+
+/** A title for something that has no number, e.g. "widgets · Release v1.2". */
+export function repoTitle(repo: Repo, text: string): string {
+  return `${repo.display} · ${text}`;
+}
+
+/** The embed footer: what happened, which repository it happened in, and the owner's avatar. */
+export function repoFooter(repo: Repo, text: string): APIEmbedFooter {
+  return { text: `${text} · ${repo.fullName}`, icon_url: repo.ownerAvatarUrl };
 }
 
 export function roleMention(roleId: string): string {

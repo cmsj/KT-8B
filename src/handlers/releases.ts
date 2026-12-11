@@ -1,12 +1,13 @@
 import type { ReleaseEvent } from "../github/payloads.ts";
-import { Colors, author, embed, roleMention, summarize } from "../render.ts";
-import type { Context } from "./context.ts";
+import { Colors, author, embed, repoFooter, repoTitle, roleMention, summarize } from "../render.ts";
+import type { EventContext } from "./context.ts";
 
-export async function handleRelease(ctx: Context, event: ReleaseEvent): Promise<void> {
+export async function handleRelease(ctx: EventContext, event: ReleaseEvent): Promise<void> {
   // "published" covers both releases and pre-releases; drafts don't fire it until they're published.
   if (event.action !== "published") return;
   const { release } = event;
-  if (ctx.store.getPost("release", release.tag_name)) return ctx.log.debug(`release ${release.tag_name} is already posted`);
+  const { repo } = ctx;
+  if (ctx.store.getPost(repo.id, "release", release.tag_name)) return ctx.log.debug(`${repo.fullName} release ${release.tag_name} is already posted`);
 
   const { channelId, pingRoleId, pingOnPrerelease } = ctx.config.releases;
   const ping = pingRoleId !== undefined && (!release.prerelease || pingOnPrerelease);
@@ -15,21 +16,22 @@ export async function handleRelease(ctx: Context, event: ReleaseEvent): Promise<
   const kind = release.prerelease ? "Pre-release" : "Release";
 
   await ctx.updates.post({
+    repo,
     kind: "release",
     key: release.tag_name,
     channelId,
-    title: `${kind} ${name}`,
+    title: repoTitle(repo, `${kind} ${name}`),
     message: {
-      content: ping ? `${roleMention(pingRoleId)} ${kind.toLowerCase()} **${name}** is out` : undefined,
+      content: ping ? `${roleMention(pingRoleId)} ${repo.display} ${kind.toLowerCase()} **${name}** is out` : undefined,
       pingRoleIds: ping ? [pingRoleId] : [],
       embeds: [
         embed({
-          title: name === release.tag_name ? `${kind} ${name}` : `${kind} ${name} (${release.tag_name})`,
+          title: repoTitle(repo, name === release.tag_name ? `${kind} ${name}` : `${kind} ${name} (${release.tag_name})`),
           url: release.html_url,
           author: author(release.author),
           description: summarize(release.body, 1500),
           color: Colors.release,
-          footer: { text: `New ${kind.toLowerCase()}` },
+          footer: repoFooter(repo, `New ${kind.toLowerCase()}`),
         }),
       ],
     },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { routeEvent } from "../src/router.ts";
-import { CRASH_ROLE, RELEASE_ROLE, issueEvent, makeConfig, makeContext, prEvent, repository, reviewEvent, runEvent } from "./helpers.ts";
+import { CRASH_ROLE, RELEASE_ROLE, REPO_ID, issueEvent, makeConfig, makeContext, prEvent, repository, reviewEvent, runEvent } from "./helpers.ts";
 
 describe("issues", () => {
   it("posts new issues and pings the role for configured labels", async () => {
@@ -12,7 +12,8 @@ describe("issues", () => {
     const [plain, crash] = ctx.discord.posts();
     assert.equal(plain?.message.content, undefined);
     assert.deepEqual(plain?.message.pingRoleIds, []);
-    assert.equal(plain?.message.embeds?.[0]?.title, "#7 Issue 7");
+    assert.equal(plain?.message.embeds?.[0]?.title, "widgets#7 Issue 7");
+    assert.deepEqual(plain?.message.embeds?.[0]?.footer, { text: "New issue · octo/widgets", icon_url: "https://example.com/octo.png" });
     assert.equal(plain?.message.embeds?.[0]?.description, "It broke");
     assert.match(crash?.message.content ?? "", new RegExp(`<@&${CRASH_ROLE}>`));
     assert.deepEqual(crash?.message.pingRoleIds, [CRASH_ROLE]);
@@ -68,7 +69,7 @@ describe("issues", () => {
     const handled = await routeEvent(ctx, "pull_request", { ...prEvent("closed", 3), repository: { ...repository, full_name: "Neworg/widgets" } });
     assert.equal(handled, false);
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0]!, /pull_request\.closed #3 for Neworg\/widgets: KT is configured for octo\/widgets/);
+    assert.match(warnings[0]!, /pull_request\.closed #3 for Neworg\/widgets: KT is configured for octo\/widgets \(github\.repos\)/);
     assert.equal(await routeEvent(ctx, "issues", issueEvent("opened", 4)), true);
     assert.equal(await routeEvent(ctx, "star", { action: "created", repository }), false);
   });
@@ -229,7 +230,8 @@ describe("releases", () => {
     const [stable, beta] = ctx.discord.posts();
     assert.equal(ctx.discord.posts().length, 2);
     assert.deepEqual(stable?.message.pingRoleIds, [RELEASE_ROLE]);
-    assert.equal(stable?.message.embeds?.[0]?.title, "Release v1.0.0");
+    assert.equal(stable?.message.embeds?.[0]?.title, "widgets · Release v1.0.0");
+    assert.match(stable?.message.content ?? "", /widgets release \*\*v1\.0\.0\*\* is out/);
     assert.deepEqual(beta?.message.pingRoleIds, []);
   });
 
@@ -246,7 +248,7 @@ describe("releases", () => {
     const [sent] = ctx.discord.sent;
     assert.equal(sent?.channelId, channelId);
     assert.deepEqual(sent?.message.pingRoleIds, [RELEASE_ROLE]);
-    assert.equal(ctx.store.getPost("release", "v2.0.0-beta.1")?.channelId, channelId);
+    assert.equal(ctx.store.getPost(REPO_ID, "release", "v2.0.0-beta.1")?.channelId, channelId);
   });
 });
 
@@ -268,7 +270,7 @@ describe("security", () => {
     const ctx = makeContext();
     await routeEvent(ctx, "dependabot_alert", dependabot("created"));
     const post = ctx.discord.posts()[0]!;
-    assert.equal(post.message.embeds?.[0]?.title, "Dependabot: Prototype pollution");
+    assert.equal(post.message.embeds?.[0]?.title, "widgets · Dependabot: Prototype pollution");
     assert.match(post.message.embeds?.[0]?.description ?? "", /lodash/);
 
     await routeEvent(ctx, "dependabot_alert", dependabot("fixed"));

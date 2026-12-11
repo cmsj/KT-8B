@@ -2,8 +2,10 @@
 
 KT-8B ("KT") is a Discord bot for integrating with GitHub. It does two jobs:
 
-1. **In chat channels**, when someone mentions `#123`, KT replies with a link, the title and the state of that issue or PR.
+1. **In chat channels**, when someone mentions `#123` (or `widgets#123`), KT replies with a link, the title and the state of that issue or PR.
 2. **In an updates channel**, KT posts the GitHub events worth knowing about, and folds what happens afterwards into reactions on those posts rather than posting more messages.
+
+KT can report on one repository or several.
 
 KT does not try to be an audit log. A new issue is news. The 27th comment on it, or six skipped workflow runs, are not.
 
@@ -16,6 +18,8 @@ KT does not try to be an audit log. A new issue is news. The 27th comment on it,
 | Release published | Embed with the release notes. Posted in `releases.channelId` if set, otherwise the updates channel. Pings `releases.pingRoleId` (for pre-releases too only if `pingOnPrerelease` is set). | — |
 | Security alert | Dependabot alerts, published repository advisories, code scanning and secret scanning alerts. Optionally pings `security.pingRoleId`. | ✅ fixed, 🚫 dismissed, the reaction is removed if the alert is reopened. |
 | Workflow fails on the default branch | One message per workflow while it stays broken. | 🟡 while a new run is going, 🔴 still failing, 🟢 fixed. The next failure after a fix gets a new message. |
+
+Every post says which repository it's about. Issues and PRs are titled the way GitHub writes cross-repository references, e.g. **widgets#12 Fix the thing**, and everything else is prefixed with the repository, e.g. **widgets · Release v1.2**. The follow-up thread has the same name. The footer gives the full name (`New issue · octo/widgets`) next to the owner's avatar. The short name is the repository's name without the owner, or its `label` if you set one; if two repositories share a name, KT uses their full names instead.
 
 Each post has three independent reaction **slots** (CI, review, lifecycle). Each slot shows at most one emoji, and a new state replaces the old one. All emoji can be changed under `emoji` in the config, and custom server emoji (`<:name:id>`) work too.
 
@@ -46,7 +50,7 @@ To get channel and role IDs, turn on Developer Mode in Discord and right-click �
 ### 2. Configuration
 
 ```sh
-cp config.example.json config.json   # then fill in the IDs and repo
+cp config.example.json config.json   # then fill in the IDs and repositories
 cp .env.example .env                 # then fill in the secrets
 ```
 
@@ -60,7 +64,31 @@ Secrets come from the environment:
 | `KT_CONFIG` | Path to the config file. Defaults to `config.json` (`/config/config.json` in Docker). |
 | `KT_LOG_LEVEL` | Set to `debug` to log every delivery KT receives and why it did or didn't post or update anything. |
 
-`src/config.ts` documents every option and its default. You only need `github.repo` and `discord.updatesChannelId`.
+`src/config.ts` documents every option and its default. You only need `github.repo` (or `github.repos`) and `discord.updatesChannelId`.
+
+#### Several repositories
+
+List them under `github.repos`, either as `"owner/name"` or as an object with any of these:
+
+```json
+"github": {
+  "repos": [
+    "octo/widgets",
+    { "name": "octo/gears", "label": "G", "updatesChannelId": "…", "chatChannelIds": ["…"] }
+  ]
+}
+```
+
+| Field | |
+| --- | --- |
+| `name` | The repository, as `owner/name`. |
+| `label` | What KT calls it in Discord, e.g. `G#12`. Defaults to the name without the owner. |
+| `updatesChannelId` | Post this repository's updates here instead of `discord.updatesChannelId`. Releases still go to `releases.channelId` if that's set. |
+| `chatChannelIds` | Chat channels where a bare `#123` means this repository. KT responds in these as well as in `discord.chatChannelIds`. |
+
+`github.repo` is shorthand for a list with one repository. Every other setting (pings, ignored authors, emoji and so on) applies to all of them.
+
+In chat, `widgets#123`, `G#123` and `octo/widgets#123` always work. A bare `#123` means the repository that lists the channel in its `chatChannelIds`, or the only repository if there's just one. Otherwise KT doesn't guess and doesn't reply to it. KT only looks up repositories in its config.
 
 ### 3. Run it
 
@@ -78,16 +106,18 @@ npm ci && npm start
 
 KT stores the posts it made, workflow runs and reviews in SQLite (`databasePath`, which is `/data` in Docker). Keep that file between restarts, or KT loses track of which message belongs to which issue or PR.
 
+**Upgrading from a version that handled one repository:** the existing database is converted when KT starts, and its posts are assigned to the first repository in the config (the one in `github.repo`, or the first in `github.repos`). KT only learns a repository's ID from GitHub, so the posts are matched to that repository when its next event arrives, just before KT handles that event. Nothing is missed in between.
+
 ### 4. GitHub webhook
 
-In the repository, go to *Settings → Webhooks → Add webhook*:
+In the repository, go to *Settings → Webhooks → Add webhook*. For several repositories, either add the same webhook to each one, or add one to the organization (*Organization settings → Webhooks*) and list the repositories you want in `github.repos`:
 
 - **Payload URL**: `https://<your host>/webhook`. Port 8080 needs to be reachable through your reverse proxy or tunnel.
 - **Content type**: `application/json`
 - **Secret**: the same value as `GITHUB_WEBHOOK_SECRET`
 - **Events**: *Let me select individual events* → Issues, Pull requests, Pull request reviews, Releases, Workflow runs, Dependabot alerts, Repository advisories, Code scanning alerts, Secret scanning alerts.
 
-KT ignores events for any repository other than `github.repo`, and logs a warning naming both repositories. If the repository is renamed or transferred, GitHub keeps sending to the same webhook, but under the new name, so update `github.repo` to match. Redeliveries of an event KT has already handled are also ignored. If handling failed, or the event was ignored because it was for a different repository, you can redeliver the event from GitHub's webhook page and KT will try again.
+KT ignores events for any repository that isn't in its config, and logs a warning naming it and the configured ones. If a repository is renamed or transferred, GitHub keeps sending to the same webhook, but under the new name, so update its name in the config. KT tracks repositories by GitHub's ID, so its posts carry on where they left off. Redeliveries of an event KT has already handled are also ignored. If handling failed, or the event was ignored because it was for a different repository, you can redeliver the event from GitHub's webhook page and KT will try again.
 
 > **Note:** Dependabot, code scanning and secret scanning alerts are normally visible only to people with access to the repository's security tab. Posting them makes their titles visible to everyone in the updates channel. Turn off any you don't want under `security`. KT only posts repository advisories once they're **published**, never when they're privately reported. KT never includes the contents of a secret scanning alert.
 
@@ -106,5 +136,6 @@ Layout:
 - `src/handlers/`: one file per area (issues, pulls, workflows, releases, security).
 - `src/discord/updates.ts`: posting, reaction slots and follow-up threads.
 - `src/ci.ts`: turns workflow runs into a single CI state.
+- `src/repos.ts`: the repository an event is about.
 - `src/chat/linker.ts`: the `#123` responder.
 - `src/store.ts`: SQLite state.

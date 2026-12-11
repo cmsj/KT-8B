@@ -1,9 +1,11 @@
 import type { Config } from "../config.ts";
 import type { Logger } from "../log.ts";
+import type { Repo } from "../repos.ts";
 import type { Post, PostKind, ReactionSlot, Store } from "../store.ts";
 import type { DiscordGateway, OutgoingMessage } from "./gateway.ts";
 
 export interface NewPost {
+  repo: Repo;
   kind: PostKind;
   key: string | number;
   message: OutgoingMessage;
@@ -11,7 +13,7 @@ export interface NewPost {
   title: string;
   headSha?: string;
   state?: Record<string, unknown>;
-  /** Defaults to the updates channel. */
+  /** Defaults to the repository's updates channel. */
   channelId?: string;
 }
 
@@ -34,9 +36,10 @@ export class Updates {
     this.log = log;
   }
 
-  async post({ kind, key, message, title, headSha, state, channelId = this.config.discord.updatesChannelId }: NewPost): Promise<Post> {
+  async post({ repo, kind, key, message, title, headSha, state, channelId = repo.updatesChannelId }: NewPost): Promise<Post> {
     const messageId = await this.discord.send(channelId, message);
     const post: Post = {
+      repoId: repo.id,
       kind,
       key: String(key),
       channelId,
@@ -47,7 +50,7 @@ export class Updates {
       state: { title, ...state },
     };
     this.store.savePost(post);
-    this.log.info(`posted ${kind} ${key}`);
+    this.log.info(`posted ${kind} ${key} for ${repo.fullName}`);
     return post;
   }
 

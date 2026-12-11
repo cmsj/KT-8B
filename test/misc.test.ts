@@ -53,6 +53,6 @@ describe("loadConfig", () => {
   it("loads a valid file", () => {
     const path = join(dir, "config.json");
     writeFileSync(path, JSON.stringify({ github: { repo: "a/b" }, discord: { updatesChannelId: "123456789012345678" } }));
-    assert.equal(loadConfig(path, env).github.repo, "a/b");
+    assert.equal(loadConfig(path, env).github.repos[0]?.name, "a/b");
   });
 });

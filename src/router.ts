@@ -1,5 +1,5 @@
 import type * as P from "./github/payloads.ts";
-import type { Context } from "./handlers/context.ts";
+import type { Context, EventContext } from "./handlers/context.ts";
 import { handleIssues } from "./handlers/issues.ts";
 import { handlePullRequest, handlePullRequestReview } from "./handlers/pulls.ts";
 import { handleRelease } from "./handlers/releases.ts";
@@ -10,8 +10,9 @@ import {
   handleSecretScanningAlert,
 } from "./handlers/security.ts";
 import { handleWorkflowRun } from "./handlers/workflows.ts";
+import { findRepoConfig, toRepo } from "./repos.ts";
 
-type Handler = (ctx: Context, payload: never) => Promise<void>;
+type Handler = (ctx: EventContext, payload: never) => Promise<void>;
 
 /** GitHub event name (the X-GitHub-Event header) → handler. Anything else is ignored. */
 const HANDLERS: Record<string, Handler> = {
@@ -75,16 +76,22 @@ export async function routeEvent(ctx: Context, name: string, payload: unknown): 
     return false;
   }
 
-  const expected = ctx.config.github.repo;
-  if (repo?.toLowerCase() !== expected.toLowerCase()) {
+  const repository = (payload as AnyPayload).repository;
+  const repoConfig = findRepoConfig(ctx.config, repo);
+  if (!repository || !repoConfig) {
+    const configured = ctx.config.github.repos.map((r) => r.name).join(", ");
     ctx.log.warn(
-      `ignoring ${description} for ${repo ?? "an unknown repository"}: KT is configured for ${expected} (github.repo). ` +
-        `If the repository was renamed or transferred, update github.repo.`,
+      `ignoring ${description} for ${repo ?? "an unknown repository"}: KT is configured for ${configured} (github.repos). ` +
+        `If a repository was renamed or transferred, update its name in the config.`,
     );
     return false;
   }
 
-  ctx.log.debug(`handling ${description}`);
-  await handler(ctx, payload as never);
+  if (ctx.store.adoptLegacyRows(repository.id, repository.full_name)) {
+    ctx.log.info(`${repository.full_name} has claimed the posts KT recorded before it handled several repositories`);
+  }
+
+  ctx.log.debug(`handling ${description} for ${repository.full_name}`);
+  await handler({ ...ctx, repo: toRepo(ctx.config, repoConfig, repository) }, payload as never);
   return true;
 }
