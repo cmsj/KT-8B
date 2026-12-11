@@ -1,6 +1,9 @@
 {
   "github": {
-    "repo": "owner/name"
+    "repos": [
+      "owner/name",
+      { "name": "owner/other", "label": "other", "chatChannelIds": ["000000000000000000"] }
+    ]
   },
   "server": {
     "port": 8080,

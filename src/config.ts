@@ -17,11 +17,74 @@ const emojiSchema = z.object({
   alertDismissed: z.string().default("🚫"),
 });
 
+const repoName = z.string().regex(/^[\w.-]+\/[\w.-]+$/, 'must look like "owner/name"');
+
+const repoSchema = z.object({
+  /** The repository, as "owner/name". */
+  name: repoName,
+  /** What KT calls the repository in Discord, e.g. "KT" in "KT#12". Defaults to the repository's name without the owner. */
+  label: z.string().regex(/^[\w.-]+$/, "may only contain letters, digits, '_', '.' and '-'").optional(),
+  /** Where this repository's updates are posted. Defaults to `discord.updatesChannelId`. */
+  updatesChannelId: snowflake.optional(),
+  /** Chat channels (and their threads) where a bare "#123" means this repository. KT also responds in these. */
+  chatChannelIds: z.array(snowflake).default([]),
+});
+
+export interface RepoConfig {
+  name: string;
+  label: string | undefined;
+  updatesChannelId: string | undefined;
+  chatChannelIds: string[];
+  /** How the repository is named in Discord: its label, its short name, or its full name if the short name is ambiguous. */
+  display: string;
+}
+
+const githubSchema = z
+  .object({
+    /** The repository KT reports on, as "owner/name". Shorthand for a `repos` list with one entry. */
+    repo: repoName.optional(),
+    /** The repositories KT reports on, as "owner/name" or objects. Events for any other repository are ignored. */
+    repos: z.array(z.union([repoName, repoSchema])).optional(),
+  })
+  .transform((github, ctx) => {
+    if ((github.repo === undefined) === (github.repos === undefined)) {
+      ctx.addIssue({ code: "custom", message: 'set either "repo" or "repos", not both' });
+      return z.NEVER;
+    }
+    const entries = (github.repos ?? [github.repo!]).map((entry) =>
+      typeof entry === "string" ? { name: entry, label: undefined, updatesChannelId: undefined, chatChannelIds: [] } : entry,
+    );
+    if (entries.length === 0) {
+      ctx.addIssue({ code: "custom", path: ["repos"], message: "must list at least one repository" });
+      return z.NEVER;
+    }
+
+    const shortName = (name: string) => name.split("/")[1]!.toLowerCase();
+    const repos: RepoConfig[] = entries.map((entry) => {
+      const shortIsUnique = entries.filter((other) => shortName(other.name) === shortName(entry.name)).length === 1;
+      return {
+        name: entry.name,
+        label: entry.label,
+        updatesChannelId: entry.updatesChannelId,
+        chatChannelIds: entry.chatChannelIds,
+        display: entry.label ?? (shortIsUnique ? entry.name.split("/")[1]! : entry.name),
+      };
+    });
+
+    const seen = (values: string[], what: string) => {
+      const lower = values.map((v) => v.toLowerCase());
+      for (const [i, value] of lower.entries()) {
+        if (lower.indexOf(value) !== i) ctx.addIssue({ code: "custom", path: ["repos"], message: `${what} "${values[i]}" is used twice` });
+      }
+    };
+    seen(repos.map((r) => r.name), "repository");
+    seen(repos.map((r) => r.display), "label");
+    seen(repos.flatMap((r) => r.chatChannelIds), "chat channel");
+    return { repos };
+  });
+
 const fileSchema = z.object({
-  github: z.object({
-    /** The repository KT reports on, as "owner/name". Events for other repositories are ignored. */
-    repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, 'must look like "owner/name"'),
-  }),
+  github: githubSchema,
   server: z
     .object({
       port: z.number().int().positive().default(8080),
@@ -30,9 +93,12 @@ const fileSchema = z.object({
     .prefault({}),
   databasePath: z.string().default("data/kt.db"),
   discord: z.object({
-    /** Where repository updates are posted. */
-    updatesChannelId: snowflake,
-    /** Channels (and their threads) where KT responds to humans, e.g. expanding "#123". */
+    /** Where repository updates are posted, unless a repository sets its own `updatesChannelId`. */
+    updatesChannelId: snowflake.optional(),
+    /**
+     * Channels (and their threads) where KT responds to humans, e.g. expanding "#123". A bare "#123" here
+     * means the only repository, or nothing if there are several; "name#123" always works.
+     */
     chatChannelIds: z.array(snowflake).default([]),
   }),
   issues: z
@@ -105,6 +171,14 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv): Config {
   const parsed = fileSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error(`Invalid configuration:\n${z.prettifyError(parsed.error)}`);
+  }
+
+  const withoutChannel = parsed.data.github.repos.filter((repo) => !repo.updatesChannelId && !parsed.data.discord.updatesChannelId);
+  if (withoutChannel.length > 0) {
+    throw new Error(
+      `Invalid configuration:\n✖ no updates channel for ${withoutChannel.map((r) => r.name).join(", ")}: ` +
+        `set discord.updatesChannelId, or updatesChannelId on each repository`,
+    );
   }
 
   const missing = ["DISCORD_TOKEN", "GITHUB_WEBHOOK_SECRET"].filter((name) => !env[name]);

@@ -9,9 +9,11 @@ export interface User {
 }
 
 export interface Repository {
+  id: number;
   full_name: string;
   html_url: string;
   default_branch: string;
+  owner?: { avatar_url?: string } | null;
 }
 
 interface Base {

@@ -1,24 +1,26 @@
 import type { PullRequestEvent, PullRequestReviewEvent } from "../github/payloads.ts";
-import { Colors, author, embed, summarize } from "../render.ts";
+import { Colors, author, embed, ref, repoFooter, summarize } from "../render.ts";
 import type { ReviewState } from "../store.ts";
-import type { Context } from "./context.ts";
+import type { EventContext } from "./context.ts";
 import { syncPullRequestCi } from "./workflows.ts";
 
-export async function handlePullRequest(ctx: Context, event: PullRequestEvent): Promise<void> {
+export async function handlePullRequest(ctx: EventContext, event: PullRequestEvent): Promise<void> {
   const pr = event.pull_request;
   const { emoji } = ctx.config;
-  const post = ctx.store.getPost("pr", pr.number);
+  const { repo } = ctx;
+  const post = ctx.store.getPost(repo.id, "pr", pr.number);
+  const name = ref(repo, pr.number);
   const by = event.sender ? ` by ${event.sender.login}` : "";
 
   if (!post && event.action !== "opened") {
-    ctx.log.debug(`no post for PR #${pr.number} (not opened while KT was listening, or by an ignored author), so nothing to update`);
+    ctx.log.debug(`no post for PR ${name} (not opened while KT was listening, or by an ignored author), so nothing to update`);
   }
 
   switch (event.action) {
     case "opened": {
-      if (post) return ctx.log.debug(`PR #${pr.number} is already posted`);
+      if (post) return ctx.log.debug(`PR ${name} is already posted`);
       if (ctx.config.pullRequests.ignoreAuthors.includes(pr.user?.login ?? "")) {
-        return ctx.log.debug(`not posting PR #${pr.number}: ${pr.user?.login} is in pullRequests.ignoreAuthors`);
+        return ctx.log.debug(`not posting PR ${name}: ${pr.user?.login} is in pullRequests.ignoreAuthors`);
       }
 
       const stats =
@@ -26,14 +28,15 @@ export async function handlePullRequest(ctx: Context, event: PullRequestEvent): 
           ? `${pr.changed_files} file${pr.changed_files === 1 ? "" : "s"}, +${pr.additions ?? 0} −${pr.deletions ?? 0}`
           : undefined;
       const created = await ctx.updates.post({
+        repo,
         kind: "pr",
         key: pr.number,
-        title: `#${pr.number} ${pr.title}`,
+        title: `${name} ${pr.title}`,
         headSha: pr.head.sha,
         message: {
           embeds: [
             embed({
-              title: `#${pr.number} ${pr.title}`,
+              title: `${name} ${pr.title}`,
               url: pr.html_url,
               author: author(pr.user),
               description: summarize(pr.body, 300),
@@ -42,7 +45,7 @@ export async function handlePullRequest(ctx: Context, event: PullRequestEvent): 
                 { name: "Branch", value: `\`${pr.head.label ?? pr.head.ref}\` → \`${pr.base.ref}\``, inline: true },
                 ...(stats ? [{ name: "Changes", value: stats, inline: true }] : []),
               ],
-              footer: { text: pr.draft ? "New draft pull request" : "New pull request" },
+              footer: repoFooter(repo, pr.draft ? "New draft pull request" : "New pull request"),
             }),
           ],
         },
@@ -86,10 +89,10 @@ export async function handlePullRequest(ctx: Context, event: PullRequestEvent): 
   }
 }
 
-export async function handlePullRequestReview(ctx: Context, event: PullRequestReviewEvent): Promise<void> {
+export async function handlePullRequestReview(ctx: EventContext, event: PullRequestReviewEvent): Promise<void> {
   const number = event.pull_request.number;
   const reviewer = event.review.user?.login;
-  const post = ctx.store.getPost("pr", number);
+  const post = ctx.store.getPost(ctx.repo.id, "pr", number);
   if (!reviewer) return;
 
   const submitted = event.review.state.toLowerCase();
@@ -103,10 +106,10 @@ export async function handlePullRequestReview(ctx: Context, event: PullRequestRe
   }
 
   // Track reviews even without a post, so the reaction is right if one exists later.
-  ctx.store.setReview(number, reviewer, state);
+  ctx.store.setReview(ctx.repo.id, number, reviewer, state);
   if (!post) return;
 
-  const states = ctx.store.reviewStates(number);
+  const states = ctx.store.reviewStates(ctx.repo.id, number);
   const { emoji } = ctx.config;
   const reaction = states.includes("changes_requested")
     ? emoji.reviewChangesRequested

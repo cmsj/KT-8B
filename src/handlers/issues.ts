@@ -1,22 +1,24 @@
 import type { IssuesEvent } from "../github/payloads.ts";
-import { Colors, author, embed, roleMention, summarize } from "../render.ts";
-import type { Context } from "./context.ts";
+import { Colors, author, embed, ref, repoFooter, roleMention, summarize } from "../render.ts";
+import type { EventContext } from "./context.ts";
 
-export async function handleIssues(ctx: Context, event: IssuesEvent): Promise<void> {
+export async function handleIssues(ctx: EventContext, event: IssuesEvent): Promise<void> {
   const { issue } = event;
   const { emoji } = ctx.config;
-  const post = ctx.store.getPost("issue", issue.number);
+  const { repo } = ctx;
+  const post = ctx.store.getPost(repo.id, "issue", issue.number);
+  const name = ref(repo, issue.number);
   const by = event.sender ? ` by ${event.sender.login}` : "";
 
   if (!post && event.action !== "opened") {
-    ctx.log.debug(`no post for issue #${issue.number} (not opened while KT was listening), so nothing to update`);
+    ctx.log.debug(`no post for issue ${name} (not opened while KT was listening), so nothing to update`);
   }
 
   switch (event.action) {
     case "opened": {
-      if (post) return ctx.log.debug(`issue #${issue.number} is already posted`);
+      if (post) return ctx.log.debug(`issue ${name} is already posted`);
       if (ctx.config.issues.ignoreAuthors.includes(issue.user?.login ?? "")) {
-        return ctx.log.debug(`not posting issue #${issue.number}: ${issue.user?.login} is in issues.ignoreAuthors`);
+        return ctx.log.debug(`not posting issue ${name}: ${issue.user?.login} is in issues.ignoreAuthors`);
       }
 
       const labels = (issue.labels ?? []).flatMap((label) => (label ? [label.name] : []));
@@ -25,22 +27,23 @@ export async function handleIssues(ctx: Context, event: IssuesEvent): Promise<vo
       const ping = roleId !== undefined && pingLabels.length > 0;
 
       await ctx.updates.post({
+        repo,
         kind: "issue",
         key: issue.number,
-        title: `#${issue.number} ${issue.title}`,
+        title: `${name} ${issue.title}`,
         state: { pinged: ping },
         message: {
-          content: ping ? `${roleMention(roleId)} new issue labelled ${pingLabels.map((l) => `\`${l}\``).join(", ")}` : undefined,
+          content: ping ? `${roleMention(roleId)} new ${repo.display} issue labelled ${pingLabels.map((l) => `\`${l}\``).join(", ")}` : undefined,
           pingRoleIds: ping ? [roleId] : [],
           embeds: [
             embed({
-              title: `#${issue.number} ${issue.title}`,
+              title: `${name} ${issue.title}`,
               url: issue.html_url,
               author: author(issue.user),
               description: summarize(issue.body, 300),
               color: Colors.issue,
               fields: labels.length > 0 ? [{ name: "Labels", value: labels.join(", "), inline: true }] : undefined,
-              footer: { text: "New issue" },
+              footer: repoFooter(repo, "New issue"),
             }),
           ],
         },
@@ -56,7 +59,7 @@ export async function handleIssues(ctx: Context, event: IssuesEvent): Promise<vo
       post.state.pinged = true;
       ctx.updates.save(post);
       await ctx.updates.reply(post, {
-        content: `${roleMention(roleId)} issue #${issue.number} is now labelled \`${label}\``,
+        content: `${roleMention(roleId)} issue ${name} is now labelled \`${label}\``,
         pingRoleIds: [roleId],
       });
       return;
